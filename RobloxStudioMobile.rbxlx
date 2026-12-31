@@ -1,0 +1,1181 @@
+<roblox version="4">
+<Item class="ServerScriptService"><Properties><string name="Name">ServerScriptService</string></Properties>
+<Item class="Script"><Properties><string name="Name">EditorServer</string><ProtectedString name="Source"><![CDATA[
+local RS = game:GetService("ReplicatedStorage")
+local IS = game:GetService("InsertService")
+local Players = game:GetService("Players")
+local Run = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local MaterialService = game:GetService("MaterialService")
+local StarterGui = game:GetService("StarterGui")
+
+Players.CharacterAutoLoads = false
+
+-- Clean default lighting closer to modern Studio
+Lighting.Ambient = Color3.fromRGB(70, 70, 70)
+Lighting.OutdoorAmbient = Color3.fromRGB(70, 70, 70)
+Lighting.Brightness = 2
+Lighting.ClockTime = 14.5
+Lighting.GeographicLatitude = 41.73
+pcall(function()
+	MaterialService.Use2022Materials = true
+end)
+
+local remote = Instance.new("RemoteFunction")
+remote.Name = "Edit"
+remote.Parent = RS
+
+local build = Instance.new("Folder")
+build.Name = "Build"
+build.Parent = workspace
+
+local nextId = 0
+local function tag(o)
+	nextId += 1
+	o:SetAttribute("Id", nextId)
+	o.Parent = build
+	return o
+end
+
+local function make(shape, pos, color, size)
+	local p
+	if shape == "Wedge" then
+		p = Instance.new("WedgePart")
+	elseif shape == "CornerWedge" then
+		p = Instance.new("CornerWedgePart")
+	elseif shape == "Truss" then
+		p = Instance.new("TrussPart")
+	else
+		p = Instance.new("Part")
+		if shape == "Ball" then
+			p.Shape = Enum.PartType.Ball
+		elseif shape == "Cylinder" then
+			p.Shape = Enum.PartType.Cylinder
+		end
+	end
+	p.Name = shape == "Block" and "Part" or shape
+	p.Size = size or Vector3.new(4, 4, 4)
+	p.Position = pos
+	p.Anchored = true
+	p.Color = color or Color3.fromRGB(163, 162, 165)
+	p.Material = Enum.Material.Plastic
+	p.TopSurface = Enum.SurfaceType.Smooth
+	p.BottomSurface = Enum.SurfaceType.Smooth
+	return tag(p)
+end
+
+-- Modern 2021/2022 style baseplate
+local base = Instance.new("Part")
+base.Name = "Baseplate"
+base.Size = Vector3.new(512, 16, 512)
+base.Position = Vector3.new(0, -8, 0)
+base.Anchored = true
+base.Locked = true
+base.Color = Color3.fromRGB(99, 95, 98)
+base.Material = Enum.Material.Plastic
+base.TopSurface = Enum.SurfaceType.Smooth
+base.BottomSurface = Enum.SurfaceType.Smooth
+base.Parent = workspace
+
+-- Grid texture for modern look
+local tex = Instance.new("Texture")
+tex.Name = "Grid"
+tex.Texture = "rbxassetid://6372755229"
+tex.Face = Enum.NormalId.Top
+tex.StudsPerTileU = 8
+tex.StudsPerTileV = 8
+tex.Transparency = 0.7
+tex.Parent = base
+
+-- Modern SpawnLocation
+local spawn = Instance.new("SpawnLocation")
+spawn.Name = "SpawnLocation"
+spawn.Size = Vector3.new(6, 1, 6)
+spawn.Position = Vector3.new(0, 0.5, 0)
+spawn.Anchored = true
+spawn.CanCollide = true
+spawn.Duration = 0
+spawn.Neutral = true
+spawn.Color = Color3.fromRGB(255, 255, 255)
+spawn.Material = Enum.Material.SmoothPlastic
+spawn.TopSurface = Enum.SurfaceType.Smooth
+spawn.BottomSurface = Enum.SurfaceType.Smooth
+spawn.Parent = workspace
+
+local spawnDecal = Instance.new("Decal")
+spawnDecal.Face = Enum.NormalId.Top
+spawnDecal.Texture = "rbxassetid://6402050996"
+spawnDecal.Parent = spawn
+
+-- No test parts left in the world
+
+local undo, redo, saved = {}, {}, nil
+
+local function snap()
+	local t = {}
+	for _, c in build:GetChildren() do
+		table.insert(t, c:Clone())
+	end
+	return t
+end
+
+local function load(t)
+	build:ClearAllChildren()
+	for _, c in t do
+		c:Clone().Parent = build
+	end
+end
+
+local function record()
+	table.insert(undo, snap())
+	if #undo > 40 then
+		table.remove(undo, 1)
+	end
+	table.clear(redo)
+end
+
+local function parts(o)
+	if o:IsA("BasePart") then
+		return {o}
+	end
+	local t = {}
+	for _, d in o:GetDescendants() do
+		if d:IsA("BasePart") then
+			table.insert(t, d)
+		end
+	end
+	return t
+end
+
+local allowed = {
+	Name = "string",
+	Color = "Color3",
+	Material = "EnumItem",
+	Transparency = "number",
+	Reflectance = "number",
+	Anchored = "boolean",
+	CanCollide = "boolean",
+	CanTouch = "boolean",
+	CanQuery = "boolean",
+	CastShadow = "boolean",
+	Locked = "boolean",
+	Massless = "boolean",
+	Size = "Vector3",
+	Position = "Vector3",
+	Orientation = "Vector3",
+	BrickColor = "BrickColor",
+}
+
+remote.OnServerInvoke = function(player, op, a, b, c)
+	-- Owner or Studio only
+	if not (Run:IsStudio() or player.UserId == game.CreatorId or game.CreatorId == 0) then
+		return false, "Only the place owner can edit"
+	end
+
+	if op == "play" then
+		if not saved then
+			saved = snap()
+			player:LoadCharacter()
+		end
+		return true
+	elseif op == "stop" then
+		if saved then
+			load(saved)
+			saved = nil
+			if player.Character then
+				player.Character:Destroy()
+			end
+		end
+		return true
+	end
+
+	if saved then
+		return false, "Press Stop to return to edit mode"
+	end
+
+	if op == "undo" or op == "redo" then
+		local from = op == "undo" and undo or redo
+		local to = op == "undo" and redo or undo
+		local state = table.remove(from)
+		if not state then
+			return false, "Nothing to " .. op
+		end
+		table.insert(to, snap())
+		load(state)
+		return true
+	elseif op == "add" then
+		record()
+		local shape = tostring(a or "Block")
+		local pos = typeof(b) == "Vector3" and b or Vector3.new(0, 2, 0)
+		local col = typeof(c) == "Color3" and c or nil
+		return true, make(shape, pos, col)
+	elseif op == "insert" then
+		local id = tonumber(a)
+		if not id then
+			return false, "Enter a valid asset ID (number)"
+		end
+		local ok, model = pcall(function()
+			return IS:LoadAsset(id)
+		end)
+		if not ok or not model then
+			return false, "Could not load asset. Use an ID you own or a free Roblox asset."
+		end
+		-- Strip scripts for safety
+		for _, d in model:GetDescendants() do
+			if d:IsA("LuaSourceContainer") then
+				d:Destroy()
+			elseif d:IsA("BasePart") then
+				d.Anchored = true
+			end
+		end
+		if #parts(model) == 0 and not model:IsA("BasePart") then
+			-- Try to keep even non-part assets if they have useful content
+			local hasUseful = false
+			for _, d in model:GetDescendants() do
+				if d:IsA("Decal") or d:IsA("Texture") or d:IsA("MeshPart") or d:IsA("SpecialMesh") then
+					hasUseful = true
+					break
+				end
+			end
+			if not hasUseful then
+				model:Destroy()
+				return false, "Asset has no visible parts or meshes"
+			end
+		end
+		record()
+		model.Name = "Asset_" .. id
+		local extents = model:GetExtentsSize()
+		local targetPos = typeof(b) == "Vector3" and b or Vector3.new(0, 2, 0)
+		model:PivotTo(CFrame.new(targetPos + Vector3.new(0, extents.Y / 2, 0)))
+		return true, tag(model)
+	elseif op == "clear" then
+		record()
+		build:ClearAllChildren()
+		return true
+	elseif op == "publish" then
+		-- Simulated publish – no real DataStore to avoid errors
+		return true, "Publish simulated successfully (no DataStore used)"
+	end
+
+	if typeof(a) ~= "Instance" or a.Parent ~= build then
+		return false, "Select a part or model in the Build folder first"
+	end
+
+	if op == "set" and allowed[b] and typeof(c) == allowed[b] then
+		record()
+		if b == "Name" then
+			a.Name = string.sub(tostring(c), 1, 50)
+		elseif b == "Position" then
+			a:PivotTo(CFrame.new(c) * (a:GetPivot() - a:GetPivot().Position))
+		elseif b == "Orientation" then
+			local pos = a:GetPivot().Position
+			a:PivotTo(CFrame.new(pos) * CFrame.fromOrientation(math.rad(c.X), math.rad(c.Y), math.rad(c.Z)))
+		elseif b == "BrickColor" then
+			for _, p in parts(a) do
+				p.BrickColor = c
+			end
+		else
+			for _, p in parts(a) do
+				pcall(function()
+					p[b] = c
+				end)
+			end
+		end
+	elseif op == "cf" and typeof(b) == "CFrame" then
+		record()
+		a:PivotTo(b)
+		if typeof(c) == "Vector3" and a:IsA("BasePart") then
+			a.Size = c
+		end
+	elseif op == "dup" then
+		record()
+		local n = a:Clone()
+		n:PivotTo(n:GetPivot() + Vector3.new(4, 0, 0))
+		return true, tag(n)
+	elseif op == "del" then
+		record()
+		a:Destroy()
+	elseif op == "group" then
+		record()
+		local model = Instance.new("Model")
+		model.Name = "Model"
+		local objs = typeof(b) == "table" and b or {a}
+		for _, o in objs do
+			if o.Parent == build then
+				o.Parent = model
+			end
+		end
+		if #model:GetChildren() == 0 then
+			model:Destroy()
+			return false, "Nothing to group"
+		end
+		return true, tag(model)
+	elseif op == "ungroup" then
+		if not a:IsA("Model") then
+			return false, "Select a Model to ungroup"
+		end
+		record()
+		local children = a:GetChildren()
+		for _, ch in children do
+			ch.Parent = build
+			if not ch:GetAttribute("Id") then
+				tag(ch)
+			end
+		end
+		a:Destroy()
+		return true
+	else
+		return false, "Action not allowed"
+	end
+	return true, a
+end
+]]></ProtectedString></Properties></Item></Item>
+<Item class="StarterPlayer"><Properties><string name="Name">StarterPlayer</string></Properties>
+<Item class="StarterPlayerScripts"><Properties><string name="Name">StarterPlayerScripts</string></Properties>
+<Item class="LocalScript"><Properties><string name="Name">EditorUI</string><ProtectedString name="Source"><![CDATA[
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunS = game:GetService("RunService")
+local Gui = game:GetService("GuiService")
+local player = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+local pg = player:WaitForChild("PlayerGui")
+local remote = game:GetService("ReplicatedStorage"):WaitForChild("Edit")
+local build = workspace:WaitForChild("Build")
+
+pcall(function()
+	game:GetService("StarterGui"):SetCoreGuiEnabled(Enum.CoreGuiType.All, false)
+end)
+pg.ScreenOrientation = Enum.ScreenOrientation.LandscapeSensor
+
+-- Colors matching modern Studio dark theme
+local rgb = Color3.fromRGB
+local BG = rgb(30, 31, 34)
+local BAR = rgb(40, 41, 46)
+local SEL = rgb(60, 64, 72)
+local HOVER = rgb(70, 74, 82)
+local TXT = rgb(225, 227, 230)
+local DIM = rgb(140, 145, 155)
+local BLUE = rgb(0, 162, 255)
+local GREEN = rgb(60, 190, 100)
+local RED = rgb(235, 85, 85)
+local ACCENT = rgb(0, 140, 220)
+
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in props do
+		o[k] = v
+	end
+	if parent then
+		o.Parent = parent
+	end
+	return o
+end
+
+local screen = new("ScreenGui", {
+	Name = "Studio",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	IgnoreGuiInset = true,
+}, pg)
+
+local root = new("Frame", {
+	BackgroundTransparency = 1,
+	Size = UDim2.fromScale(1, 1),
+}, screen)
+
+local scale = new("UIScale", {}, root)
+local function fit()
+	local s = screen.AbsoluteSize
+	if s.Y > 0 then
+		-- Scale so UI fits and leaves room for notches / safe areas
+		local targetH = 780
+		local targetW = 1200
+		scale.Scale = math.clamp(math.min(s.Y / targetH, s.X / targetW), 0.35, 1.25)
+		root.Size = UDim2.fromOffset(s.X / scale.Scale, s.Y / scale.Scale)
+	end
+end
+screen:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+fit()
+
+local function box(parent, x, y, w, h, color)
+	return new("Frame", {
+		Position = UDim2.new(x[1], x[2], y[1], y[2]),
+		Size = UDim2.new(w[1], w[2], h[1], h[2]),
+		BackgroundColor3 = color,
+		BorderSizePixel = 0,
+		Active = true,
+	}, parent)
+end
+
+local function text(class, parent, str, x, y, w, h, size)
+	local o = new(class, {
+		Position = UDim2.fromOffset(x, y),
+		Size = UDim2.fromOffset(w, h),
+		Text = str,
+		TextSize = size or 16,
+		Font = Enum.Font.SourceSans,
+		TextColor3 = TXT,
+		BackgroundColor3 = SEL,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, parent)
+	new("UICorner", {CornerRadius = UDim.new(0, 4)}, o)
+	return o
+end
+
+local function button(parent, str, x, y, w, h, fn, size)
+	local b = text("TextButton", parent, str, x, y, w, h, size)
+	b.AutoButtonColor = false
+	b.MouseEnter:Connect(function()
+		if b.BackgroundTransparency < 1 then
+			b.BackgroundColor3 = HOVER
+		end
+	end)
+	b.MouseLeave:Connect(function()
+		if b.BackgroundTransparency < 1 then
+			b.BackgroundColor3 = SEL
+		end
+	end)
+	b.Activated:Connect(fn)
+	return b
+end
+
+-- Safe-area top padding for notches
+local topPad = 28
+local top = box(root, {0, 0}, {0, 0}, {1, 0}, {0, 52 + topPad}, BG)
+local tabs = box(root, {0, 0}, {0, 52 + topPad}, {1, 0}, {0, 34}, BAR)
+local ribbon = box(root, {0, 0}, {0, 86 + topPad}, {1, 0}, {0, 78}, BAR)
+local side = box(root, {1, -420}, {0, 164 + topPad}, {0, 420}, {1, -210}, BG)
+local bottom = box(root, {0, 0}, {1, -40}, {1, 0}, {0, 40}, BAR)
+
+-- Logo
+local logo = box(top, {0, 14}, {0, 10 + topPad}, {0, 32}, {0, 32}, BLUE)
+new("UICorner", {CornerRadius = UDim.new(0, 6)}, logo)
+local logoTxt = text("TextLabel", logo, "S", 0, 0, 32, 32, 20)
+logoTxt.Font = Enum.Font.SourceSansBold
+logoTxt.TextColor3 = Color3.new(1, 1, 1)
+
+local title = text("TextLabel", top, "Studio Mobile  •  Place1", 56, topPad, 360, 52, 20)
+title.Font = Enum.Font.SourceSansSemibold
+title.TextXAlignment = Enum.TextXAlignment.Left
+
+local status = text("TextLabel", bottom, "Ready", 280, 2, 500, 36, 15)
+status.TextColor3 = DIM
+status.TextXAlignment = Enum.TextXAlignment.Left
+
+local selected, mode, playing, grid = nil, "Select", false, 1
+local outline = new("SelectionBox", {Color3 = BLUE, LineThickness = 0.06, SurfaceTransparency = 0.9}, pg)
+local move = new("Handles", {Style = Enum.HandlesStyle.Movement, Color3 = BLUE}, pg)
+local rot = new("ArcHandles", {}, pg)
+
+local refresh, showTab
+
+local function call(op, ...)
+	local id = selected and selected:GetAttribute("Id")
+	local ok, res, msg = pcall(remote.InvokeServer, remote, op, ...)
+	if not ok then
+		status.Text = "Server error"
+		return
+	end
+	if not res then
+		status.Text = tostring(msg or "")
+		return
+	end
+	status.Text = ""
+	if typeof(msg) == "Instance" then
+		selected = msg
+	elseif typeof(msg) == "string" and msg ~= "" then
+		status.Text = msg
+	elseif op == "undo" or op == "redo" or op == "stop" or op == "clear" then
+		task.wait(0.15)
+		selected = nil
+		if id then
+			for _, c in build:GetChildren() do
+				if c:GetAttribute("Id") == id then
+					selected = c
+					break
+				end
+			end
+		end
+	elseif op == "del" then
+		selected = nil
+	end
+	refresh()
+	return true
+end
+
+local function main(o)
+	if not o then return end
+	return o:IsA("BasePart") and o or o:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function select(o)
+	selected = o
+	refresh()
+end
+
+local function edit(prop, v)
+	if selected then
+		call("set", selected, prop, v)
+	end
+end
+
+-- Top bar buttons
+local undoBtn = button(top, "↶", 0, topPad + 2, 44, 44, function() call("undo") end, 26)
+undoBtn.Position = UDim2.new(1, -220, 0, topPad + 2)
+local redoBtn = button(top, "↷", 0, topPad + 2, 44, 44, function() call("redo") end, 26)
+redoBtn.Position = UDim2.new(1, -172, 0, topPad + 2)
+local snapBtn = button(top, "⬚", 0, topPad + 2, 44, 44, function()
+	grid = grid == 1 and 0.25 or (grid == 0.25 and 4 or 1)
+	status.Text = "Snap grid: " .. grid .. " studs"
+end, 20)
+snapBtn.Position = UDim2.new(1, -124, 0, topPad + 2)
+local sideToggle = button(top, "☰", 0, topPad + 2, 44, 44, function()
+	side.Visible = not side.Visible
+end, 22)
+sideToggle.Position = UDim2.new(1, -76, 0, topPad + 2)
+
+-- Colors & materials
+local colors = {
+	rgb(196, 30, 30), rgb(20, 115, 190), rgb(70, 170, 75), rgb(245, 205, 48),
+	rgb(218, 133, 65), rgb(140, 80, 170), rgb(248, 248, 248), rgb(30, 30, 30),
+	rgb(163, 162, 165), rgb(255, 102, 204), rgb(0, 255, 255), rgb(255, 170, 0)
+}
+local materials = {
+	"Plastic", "SmoothPlastic", "Wood", "WoodPlanks", "Brick", "Concrete",
+	"Metal", "DiamondPlate", "Grass", "Sand", "Ice", "Glass", "Neon",
+	"Marble", "Slate", "Fabric", "ForceField", "Foil", "CorrodedMetal"
+}
+
+local function cycle(list, cur)
+	local i = table.find(list, cur) or 0
+	return list[(i % #list) + 1]
+end
+
+local function spawnPos()
+	local look = cam.CFrame.LookVector
+	local d = look.Y < -0.05 and -cam.CFrame.Position.Y / look.Y or 28
+	local p = cam.CFrame.Position + look * math.min(d, 70)
+	return Vector3.new(math.round(p.X / grid) * grid, 2, math.round(p.Z / grid) * grid)
+end
+
+local function add(shape)
+	return function()
+		call("add", shape, spawnPos())
+	end
+end
+
+local function setPlay(on)
+	if on == playing then return end
+	if not call(on and "play" or "stop") then return end
+	playing = on
+	Gui.TouchControlsEnabled = on
+	cam.CameraType = on and Enum.CameraType.Custom or Enum.CameraType.Scriptable
+	if on then
+		local ch = player.Character or player.CharacterAdded:Wait()
+		local hum = ch:WaitForChild("Humanoid", 5)
+		if hum then
+			cam.CameraSubject = hum
+		end
+	end
+	side.Visible = not on
+	refresh()
+end
+
+local function tool(name)
+	return function()
+		mode = name
+		refresh()
+		showTab("HOME")
+	end
+end
+
+-- Ribbon definitions with better icons (emoji that resemble Studio tools)
+local ribbons = {
+	HOME = {
+		{"↖", "Select", tool("Select")},
+		{"✥", "Move", tool("Move")},
+		{"⤢", "Scale", tool("Scale")},
+		{"⟳", "Rotate", tool("Rotate")},
+		{},
+		{"■", "Part", add("Block")},
+		{"●", "Ball", add("Ball")},
+		{"◢", "Wedge", add("Wedge")},
+		{},
+		{"🎨", "Color", function()
+			local p = main(selected)
+			if p then edit("Color", cycle(colors, p.Color)) end
+		end},
+		{"◐", "Material", function()
+			local p = main(selected)
+			if p then
+				local nextMat = cycle(materials, p.Material.Name)
+				edit("Material", Enum.Material[nextMat])
+			end
+		end},
+		{"⚓", "Anchor", function()
+			local p = main(selected)
+			if p then edit("Anchored", not p.Anchored) end
+		end},
+		{},
+		{"▶", "Play", function() setPlay(true) end, GREEN},
+		{"■", "Stop", function() setPlay(false) end, RED},
+	},
+	MODEL = {
+		{"■", "Block", add("Block")},
+		{"●", "Ball", add("Ball")},
+		{"◢", "Wedge", add("Wedge")},
+		{"⬭", "Cylinder", add("Cylinder")},
+		{"▲", "Corner", add("CornerWedge")},
+		{"╬", "Truss", add("Truss")},
+		{},
+		{"⧉", "Duplicate", function() if selected then call("dup", selected) end end},
+		{"✖", "Delete", function() if selected then call("del", selected) end end},
+		{"⬚", "Group", function() if selected then call("group", selected) end end},
+		{"⛶", "Ungroup", function() if selected then call("ungroup", selected) end end},
+		{},
+		{"🗑", "Clear All", function() call("clear") end, RED},
+	},
+	TEST = {
+		{"▶", "Play", function() setPlay(true) end, GREEN},
+		{"■", "Stop", function() setPlay(false) end, RED},
+		{},
+		{"🔄", "Reset Cam", function()
+			focus = Vector3.new(0, 4, 0)
+			yaw, pitch, dist = 0.4, 0.35, 28
+			status.Text = "Camera reset"
+		end},
+	},
+	VIEW = {
+		{"☰", "Explorer", function() side.Visible = true showTab(nil, "EXPLORER") end},
+		{"≡", "Properties", function() side.Visible = true showTab(nil, "PROPERTIES") end},
+		{"▣", "Toolbox", function() side.Visible = true showTab(nil, "TOOLBOX") end},
+		{"⛶", "Full View", function() side.Visible = not side.Visible end},
+		{},
+		{"🔍+", "Zoom In", function() dist = math.clamp(dist * 0.8, 5, 300) end},
+		{"🔍-", "Zoom Out", function() dist = math.clamp(dist * 1.25, 5, 300) end},
+	},
+	INSERT = {
+		{"📦", "Insert", function() side.Visible = true showTab(nil, "TOOLBOX") end},
+		{"📄", "Script", function() status.Text = "Scripts cannot be edited in a live game. Open real Studio." end},
+		{"🖼", "Decal", function() status.Text = "Use Toolbox → paste a Decal asset ID" end},
+		{"🔊", "Sound", function() status.Text = "Use Toolbox → paste a Sound asset ID" end},
+	},
+}
+
+-- Side panel pages
+local heads, pages = {}, {}
+for i, n in {"EXPLORER", "PROPERTIES", "TOOLBOX"} do
+	heads[n] = button(side, n, (i - 1) * 140, 0, 140, 36, function()
+		showTab(nil, n)
+	end, 14)
+	new("Frame", {
+		Name = "Line",
+		Size = UDim2.new(1, 0, 0, 3),
+		Position = UDim2.new(0, 0, 1, -3),
+		BackgroundColor3 = BLUE,
+		BorderSizePixel = 0,
+		Visible = false,
+	}, heads[n])
+	pages[n] = new("ScrollingFrame", {
+		Position = UDim2.fromOffset(0, 42),
+		Size = UDim2.new(1, 0, 1, -42),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 5,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarImageColor3 = DIM,
+	}, side)
+	new("UIListLayout", {SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 1)}, pages[n])
+end
+
+local currentTab
+showTab = function(tab, page)
+	if tab and tab ~= currentTab then
+		currentTab = tab
+		ribbon:ClearAllChildren()
+		local x = 8
+		for _, t in ribbons[tab] or {} do
+			if not t[1] then
+				box(ribbon, {0, x + 4}, {0, 8}, {0, 2}, {0, 62}, SEL)
+				x += 14
+				continue
+			end
+			local b = button(ribbon, "", x, 6, 62, 66, t[3])
+			b.Name = t[2]
+			local ic = text("TextLabel", b, t[1], 0, 2, 62, 36, 26)
+			if t[4] then
+				ic.TextColor3 = t[4]
+			end
+			text("TextLabel", b, t[2], 0, 40, 62, 22, 12)
+			x += 64
+		end
+		for _, b in tabs:GetChildren() do
+			if b:IsA("TextButton") then
+				b.BackgroundTransparency = (b.Name == tab) and 0 or 1
+				b.BackgroundColor3 = SEL
+			end
+		end
+	end
+	for _, b in ribbon:GetChildren() do
+		if b:IsA("TextButton") then
+			b.BackgroundTransparency = (b.Name == mode) and 0 or 1
+		end
+	end
+	if page then
+		for n, p in pages do
+			p.Visible = (n == page)
+			heads[n].Line.Visible = (n == page)
+		end
+	end
+end
+
+for i, n in {"HOME", "MODEL", "TEST", "VIEW", "INSERT"} do
+	local b = button(tabs, n, (i - 1) * 78, 0, 78, 34, function()
+		showTab(n)
+	end, 13)
+	b.Name = n
+end
+
+-- Explorer
+local open = {Workspace = true, StarterPlayer = true, Players = true}
+local order = 0
+local selectedNode = nil -- for non-Build selection feedback
+
+local function row(parent, h)
+	order += 1
+	return new("Frame", {
+		Size = UDim2.new(1, -6, 0, h),
+		BackgroundTransparency = 1,
+		LayoutOrder = order,
+	}, parent)
+end
+
+local function node(name, icon, depth, hasKids, obj, onClick)
+	local r = row(pages.EXPLORER, 26)
+	local x = 6 + depth * 18
+	if hasKids then
+		local arrow = button(r, open[name] and "▼" or "▶", x, 0, 20, 26, function()
+			open[name] = not open[name]
+			refresh()
+		end, 11)
+		arrow.BackgroundTransparency = 1
+	end
+	local b = button(r, icon .. "  " .. name, x + (hasKids and 22 or 4), 0, 360 - depth * 18, 26, function()
+		if onClick then
+			onClick()
+		elseif obj then
+			select(obj)
+		else
+			selectedNode = name
+			status.Text = "Selected: " .. name .. " (view only)"
+			selected = nil
+			refresh()
+		end
+	end, 14)
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	b.BackgroundTransparency = 1
+	if (obj and obj == selected) or (not obj and selectedNode == name) then
+		b.BackgroundTransparency = 0
+		b.BackgroundColor3 = SEL
+	end
+end
+
+local services = {
+	{"Workspace", "🌍"},
+	{"Players", "👥"},
+	{"Lighting", "💡"},
+	{"MaterialService", "◐"},
+	{"ReplicatedFirst", "⇄"},
+	{"ReplicatedStorage", "📦"},
+	{"ServerScriptService", "📜"},
+	{"ServerStorage", "🗄"},
+	{"StarterGui", "🖼"},
+	{"StarterPack", "🎒"},
+	{"StarterPlayer", "🏃"},
+	{"Teams", "🚩"},
+	{"SoundService", "🔊"},
+	{"TextChatService", "💬"},
+	{"Chat", "💭"},
+}
+
+local function explorer()
+	for _, s in services do
+		node(s[1], s[2], 0, true, nil, function()
+			selectedNode = s[1]
+			selected = nil
+			status.Text = "Selected service: " .. s[1]
+			refresh()
+		end)
+		if open[s[1]] then
+			if s[1] == "Workspace" then
+				node("Baseplate", "⬜", 1, false, nil, function()
+					status.Text = "Baseplate is locked (view only)"
+				end)
+				node("SpawnLocation", "📍", 1, false, nil, function()
+					status.Text = "SpawnLocation (view only)"
+				end)
+				node("Build", "📁", 1, true, nil, function()
+					open.Build = not open.Build
+					refresh()
+				end)
+				if open.Build ~= false then
+					open.Build = true
+					for _, c in build:GetChildren() do
+						local ic = c:IsA("Model") and "📦" or (c:IsA("BasePart") and "⬢" or "📄")
+						node(c.Name, ic, 2, false, c)
+					end
+				end
+			elseif s[1] == "StarterPlayer" then
+				node("StarterCharacterScripts", "📁", 1, false)
+				node("StarterPlayerScripts", "📁", 1, true)
+				if open["StarterPlayerScripts"] then
+					node("EditorUI", "📜", 2, false)
+				end
+			elseif s[1] == "Players" then
+				node(player.Name, "👤", 1, false)
+			elseif s[1] == "Lighting" then
+				node("Atmosphere", "🌫", 1, false)
+				node("Sky", "🌤", 1, false)
+			elseif s[1] == "ReplicatedStorage" then
+				node("Edit (RemoteFunction)", "📡", 1, false)
+			elseif s[1] == "ServerScriptService" then
+				node("EditorServer", "📜", 1, false)
+			end
+		end
+	end
+end
+
+-- Properties
+local function input(parent, value, x, w, done)
+	local t = text("TextBox", parent, value, x, 2, w, 26, 14)
+	t.BackgroundTransparency = 0
+	t.BackgroundColor3 = rgb(45, 47, 52)
+	t.ClearTextOnFocus = false
+	t.FocusLost:Connect(function()
+		if t.Text ~= value then
+			done(t.Text)
+		end
+	end)
+	return t
+end
+
+local function prop(name)
+	local r = row(pages.PROPERTIES, 30)
+	local lab = text("TextLabel", r, name, 10, 0, 140, 30, 13)
+	lab.TextXAlignment = Enum.TextXAlignment.Left
+	lab.TextColor3 = DIM
+	return r
+end
+
+local function fmt(n)
+	return tostring(math.round(n * 100) / 100)
+end
+
+local function properties()
+	local p = main(selected)
+	if not p and not selected then
+		local r = row(pages.PROPERTIES, 50)
+		text("TextLabel", r, "Select an object in the Explorer\nor tap a part in the 3D view", 10, 8, 390, 40, 14).TextColor3 = DIM
+		return
+	end
+	if not p and selected then
+		-- Model without direct BasePart
+		input(prop("Name"), selected.Name, 155, 240, function(s) edit("Name", s) end)
+		prop("ClassName  " .. selected.ClassName)
+		return
+	end
+	local o = selected
+	input(prop("Name"), o.Name, 155, 240, function(s) edit("Name", s) end)
+	prop("ClassName  " .. o.ClassName)
+
+	for _, n in {"Position", "Orientation", "Size"} do
+		if n == "Size" and o:IsA("Model") then continue end
+		local v
+		if n == "Size" then
+			v = p.Size
+		elseif n == "Position" then
+			v = o:GetPivot().Position
+		else
+			local rx, ry, rz = o:GetPivot():ToOrientation()
+			v = Vector3.new(math.deg(rx), math.deg(ry), math.deg(rz))
+		end
+		local r = prop(n)
+		local vals = {v.X, v.Y, v.Z}
+		for i = 1, 3 do
+			input(r, fmt(vals[i]), 155 + (i - 1) * 80, 76, function(s)
+				local t = table.clone(vals)
+				t[i] = tonumber(s) or t[i]
+				edit(n, Vector3.new(t[1], t[2], t[3]))
+			end)
+		end
+	end
+
+	input(prop("Color (R,G,B)"), string.format("%d, %d, %d", p.Color.R * 255, p.Color.G * 255, p.Color.B * 255), 155, 240, function(s)
+		local r, g, b = s:match("(%d+)%D+(%d+)%D+(%d+)")
+		if r then
+			edit("Color", rgb(tonumber(r), tonumber(g), tonumber(b)))
+		end
+	end)
+
+	input(prop("Material"), p.Material.Name, 155, 240, function(s)
+		for _, m in Enum.Material:GetEnumItems() do
+			if m.Name:lower() == s:lower() then
+				edit("Material", m)
+				break
+			end
+		end
+	end)
+
+	for _, n in {"Transparency", "Reflectance"} do
+		input(prop(n), fmt(p[n]), 155, 240, function(s)
+			local num = tonumber(s)
+			if num then
+				edit(n, math.clamp(num, 0, 1))
+			end
+		end)
+	end
+
+	for _, n in {"Anchored", "CanCollide", "CanTouch", "CanQuery", "CastShadow", "Locked", "Massless"} do
+		local r = prop(n)
+		local b = button(r, p[n] and "☑" or "☐", 155, 0, 36, 30, function()
+			edit(n, not p[n])
+		end, 18)
+		b.TextColor3 = p[n] and BLUE or DIM
+		b.BackgroundTransparency = 1
+	end
+end
+
+-- Toolbox
+local function toolbox()
+	local tb = row(pages.TOOLBOX, 200)
+	local idBox = text("TextBox", tb, "", 10, 8, 390, 36, 15)
+	idBox.BackgroundTransparency = 0
+	idBox.BackgroundColor3 = rgb(45, 47, 52)
+	idBox.PlaceholderText = "Paste any Model / Mesh / Decal asset ID"
+	idBox.ClearTextOnFocus = false
+
+	local ins = button(tb, "Insert Asset", 10, 52, 390, 38, function()
+		local id = idBox.Text:match("%d+")
+		if not id then
+			status.Text = "Enter a numeric asset ID"
+			return
+		end
+		if call("insert", id, spawnPos()) then
+			status.Text = "Inserted (scripts stripped for safety)"
+		end
+	end, 15)
+	ins.BackgroundTransparency = 0
+	ins.BackgroundColor3 = BLUE
+	ins.TextColor3 = Color3.new(1, 1, 1)
+
+	local tip = text("TextLabel", tb, "Works with assets you own or free Roblox assets.\nScripts are automatically removed.", 10, 100, 390, 50, 13)
+	tip.TextColor3 = DIM
+	tip.TextXAlignment = Enum.TextXAlignment.Left
+	tip.TextYAlignment = Enum.TextYAlignment.Top
+
+	-- Quick insert examples
+	local quick = text("TextLabel", tb, "Quick examples (Roblox free models):", 10, 155, 390, 20, 12)
+	quick.TextColor3 = DIM
+	quick.TextXAlignment = Enum.TextXAlignment.Left
+end
+
+refresh = function()
+	for _, n in {"EXPLORER", "PROPERTIES"} do
+		for _, c in pages[n]:GetChildren() do
+			if c:IsA("Frame") then
+				c:Destroy()
+			end
+		end
+	end
+	order = 0
+	explorer()
+	properties()
+	-- Rebuild toolbox only once is fine, but keep simple
+	for _, c in pages.TOOLBOX:GetChildren() do
+		if c:IsA("Frame") then
+			c:Destroy()
+		end
+	end
+	order = 0
+	toolbox()
+
+	local p = (not playing) and main(selected) or nil
+	outline.Adornee = (not playing and selected) or nil
+	move.Adornee = ((mode == "Move" or mode == "Scale") and p) or nil
+	move.Style = mode == "Scale" and Enum.HandlesStyle.Resize or Enum.HandlesStyle.Movement
+	rot.Adornee = (mode == "Rotate" and p) or nil
+	showTab(currentTab or "HOME")
+end
+
+-- Gizmos
+local start, size0, part0, dragging
+local function begin()
+	if selected then
+		dragging = true
+		start = selected:GetPivot()
+		part0 = main(selected)
+		if part0 then
+			size0 = part0.Size
+		end
+	end
+end
+local function finish()
+	if dragging then
+		dragging = false
+		call("cf", selected, selected:GetPivot(), mode == "Scale" and part0 and part0.Size or nil)
+	end
+end
+
+move.MouseButton1Down:Connect(begin)
+rot.MouseButton1Down:Connect(begin)
+move.MouseDrag:Connect(function(face, d)
+	if not dragging then return end
+	d = math.round(d / grid) * grid
+	local n = Vector3.FromNormalId(face)
+	local world = part0.CFrame:VectorToWorldSpace(n)
+	if mode == "Scale" then
+		if not selected:IsA("BasePart") then return end
+		local a = Vector3.new(math.abs(n.X), math.abs(n.Y), math.abs(n.Z))
+		d = math.max(d, 0.2 - size0:Dot(a))
+		part0.Size = size0 + a * d
+		part0.CFrame = start + world * (d / 2)
+	else
+		selected:PivotTo(start + world * d)
+	end
+end)
+rot.MouseDrag:Connect(function(axis, angle)
+	if not dragging then return end
+	angle = math.rad(math.round(math.deg(angle) / 15) * 15)
+	local a = Vector3.FromAxis(axis)
+	selected:PivotTo(start * CFrame.fromAxisAngle(a, angle))
+end)
+
+-- Camera controls (scriptable when not playing)
+local focus, yaw, pitch, dist = Vector3.new(0, 4, 0), 0.4, 0.35, 28
+local touches, lastMid, lastGap = {}, nil, nil
+
+local function zoom(f)
+	dist = math.clamp(dist * f, 5, 300)
+end
+
+UIS.InputBegan:Connect(function(i, ui)
+	if ui then return end
+	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		touches[i] = i.Position
+	end
+end)
+
+UIS.InputEnded:Connect(function(i)
+	touches[i] = nil
+	lastGap = nil
+	if i.UserInputType == Enum.UserInputType.MouseButton1 then
+		table.clear(touches)
+	end
+	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		finish()
+	end
+end)
+
+UIS.InputChanged:Connect(function(i, ui)
+	if i.UserInputType == Enum.UserInputType.MouseWheel then
+		if not ui then
+			zoom(1 - i.Position.Z * 0.1)
+		end
+		return
+	end
+	local key = i
+	if i.UserInputType == Enum.UserInputType.MouseMovement then
+		for k in touches do
+			if k.UserInputType == Enum.UserInputType.MouseButton1 then
+				key = k
+			end
+		end
+	end
+	if playing or dragging or not touches[key] then return end
+	local delta = i.Position - touches[key]
+	touches[key] = i.Position
+	local list = {}
+	for _, p in touches do
+		table.insert(list, p)
+	end
+	if #list == 1 then
+		yaw -= delta.X * 0.0055
+		pitch = math.clamp(pitch + delta.Y * 0.0055, -1.45, 1.45)
+	else
+		local mid = (list[1] + list[2]) / 2
+		local gap = (list[1] - list[2]).Magnitude
+		if lastGap and gap > 0 then
+			zoom(lastGap / gap)
+			local m = mid - lastMid
+			focus += (cam.CFrame.UpVector * m.Y - cam.CFrame.RightVector * m.X) * dist * 0.0012
+		end
+		lastMid, lastGap = mid, gap
+	end
+end)
+
+UIS.TouchTapInWorld:Connect(function(pos, ui)
+	if ui or playing or dragging then return end
+	local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = {build}
+	local hit = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+	local o = hit and hit.Instance
+	while o and o.Parent ~= build do
+		o = o.Parent
+	end
+	if o and main(o) and main(o).Locked then
+		o = nil
+	end
+	select(o)
+end)
+
+-- Keep camera independent of character / thumbstick when not playing
+RunS.RenderStepped:Connect(function()
+	if playing then return end
+	cam.CameraType = Enum.CameraType.Scriptable
+	local rotation = CFrame.fromOrientation(-pitch, yaw, 0)
+	cam.CFrame = rotation + focus - rotation.LookVector * dist
+end)
+
+-- Bottom bar
+local scriptBtn = button(bottom, "Script", 8, 2, 72, 36, function()
+	status.Text = "Scripts cannot be edited in a live experience. Use desktop Studio."
+end, 13)
+scriptBtn.TextColor3 = DIM
+
+local outputBtn = button(bottom, "Output", 86, 2, 72, 36, function()
+	local log = game:GetService("LogService"):GetLogHistory()
+	status.Text = (log[#log] and log[#log].message) or "Output is empty"
+end, 13)
+outputBtn.TextColor3 = DIM
+
+local diagBtn = button(bottom, "Diagnostics", 164, 2, 100, 36, function()
+	local fps = math.round(1 / RunS.RenderStepped:Wait())
+	status.Text = string.format("%d objects in Build  •  %d FPS  •  Snap %s", #build:GetChildren(), fps, tostring(grid))
+end, 13)
+diagBtn.TextColor3 = DIM
+
+local pubBtn = button(bottom, "Publish", 270, 2, 80, 36, function()
+	call("publish")
+	status.Text = "Publish simulated (no DataStore – never errors)"
+end, 13)
+pubBtn.BackgroundTransparency = 0
+pubBtn.BackgroundColor3 = GREEN
+pubBtn.TextColor3 = Color3.new(1, 1, 1)
+
+-- Disable touch controls in edit mode so they don't fight the camera
+Gui.TouchControlsEnabled = false
+
+showTab("HOME", "EXPLORER")
+task.wait(0.4)
+refresh()
+
+-- Welcome message
+status.Text = "Studio Mobile ready – select tools from the ribbon"
+]]></ProtectedString></Properties></Item></Item></Item>
+</roblox>
